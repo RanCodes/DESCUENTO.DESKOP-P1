@@ -37,6 +37,7 @@ const App: React.FC = () => {
   
   // PWA Install Logic
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const canInstall = Boolean(deferredPrompt);
 
   useEffect(() => {
     window.addEventListener('beforeinstallprompt', (e) => {
@@ -476,7 +477,7 @@ const App: React.FC = () => {
               </div>
 
               {/* Botón de Instalación PWA */}
-              {deferredPrompt && (
+              {canInstall ? (
                 <button onClick={handleInstallClick} className="w-full flex items-center justify-between p-6 bg-neon text-navy rounded-[2rem] border border-neon hover:brightness-110 transition-all group shadow-[0_0_30px_rgba(219,242,39,0.2)]">
                   <div className="flex items-center gap-4">
                     <div className="p-2 bg-navy/20 rounded-lg"><MonitorSmartphone className="w-6 h-6" /></div>
@@ -487,6 +488,16 @@ const App: React.FC = () => {
                   </div>
                   <Plus className="w-6 h-6 animate-bounce" />
                 </button>
+              ) : (
+                <div className="w-full flex items-center justify-between p-6 bg-navy/60 text-sand rounded-[2rem] border border-teal/30">
+                  <div className="flex items-center gap-4">
+                    <div className="p-2 bg-teal/30 rounded-lg"><MonitorSmartphone className="w-6 h-6" /></div>
+                    <div className="text-left">
+                      <span className="text-xs font-black uppercase tracking-widest block">Instalar en el Escritorio</span>
+                      <span className="text-[8px] font-bold uppercase opacity-70">Abrí el menú del navegador y elegí “Instalar app”</span>
+                    </div>
+                  </div>
+                </div>
               )}
 
               <div className="space-y-4">
