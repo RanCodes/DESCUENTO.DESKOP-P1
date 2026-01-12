@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import * as XLSX from 'xlsx';
 import { 
   Building2, 
   Tag, 
@@ -32,6 +33,7 @@ const App: React.FC = () => {
   const [isClearAllModalOpen, setIsClearAllModalOpen] = useState(false);
   const [importStatus, setImportStatus] = useState<'idle' | 'success'>('idle');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const excelInputRef = useRef<HTMLInputElement>(null);
   
   // PWA Install Logic
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -84,8 +86,21 @@ const App: React.FC = () => {
 
   // --- LÓGICA DE DATOS ---
 
-  const handleExportCSV = () => {
-    const headers = ['Empresa', 'Marca', 'Categoría', 'Producto', 'Descripción', 'Porcentaje_Final', 'Modo_Concordancia', 'Detalle_Tramos', 'Detalle_Estados', 'Fecha_Creación', 'Fecha_Vencimiento'];
+  const dataHeaders = [
+    'Empresa',
+    'Marca',
+    'Categoría',
+    'Producto',
+    'Descripción',
+    'Porcentaje_Final',
+    'Modo_Concordancia',
+    'Detalle_Tramos',
+    'Detalle_Estados',
+    'Fecha_Creación',
+    'Fecha_Vencimiento'
+  ];
+
+  const buildRows = () => {
     const rows: string[][] = [];
 
     companies.forEach(company => {
@@ -119,7 +134,100 @@ const App: React.FC = () => {
       });
     });
 
-    const csvContent = [headers.join(';'), ...rows.map(r => r.join(';'))].join('\n');
+    return rows;
+  };
+
+  const mergeImportedRows = (rows: string[][]) => {
+    if (rows.length < 2) return;
+    const newCompanies = [...companies];
+
+    rows.slice(1).forEach(rawColumns => {
+      const columns = rawColumns.map(value => `${value ?? ''}`.trim());
+      if (columns.length < 6) return;
+
+      const [emp, mrc, cat, prd, desc, monto, esConc, tramos, estados, fCre, fVen] = columns;
+      if (!emp || !mrc) return;
+
+      const isCumulative = esConc?.toUpperCase() === 'SÍ' || esConc?.toUpperCase() === 'SI';
+      let steps: DiscountStep[] | undefined = undefined;
+
+      if (isCumulative && tramos && estados) {
+        const amounts = tramos.split('|');
+        const statusList = estados.split('|');
+        steps = amounts.map((a, idx) => ({
+          amount: parseFloat(a) || 0,
+          status: (statusList[idx] as DiscountStatus) || 'applied'
+        }));
+      }
+
+      const discount: Discount = {
+        id: 'imp_' + Math.random().toString(36).substr(2, 9),
+        type: 'percentage',
+        amount: parseFloat(monto) || 0,
+        isCumulative,
+        steps,
+        status: isCumulative
+          ? (steps?.[0]?.status || 'applied')
+          : (estados as DiscountStatus || 'applied'),
+        description: desc || 'Importado',
+        createdAt: fCre && !isNaN(Date.parse(fCre)) ? new Date(fCre).toISOString() : new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        endDate: fVen && !isNaN(Date.parse(fVen)) ? new Date(fVen).toISOString() : undefined
+      };
+
+      let company = newCompanies.find(c => c.name.toLowerCase() === emp.toLowerCase());
+      if (!company) {
+        company = { id: 'c_' + Math.random().toString(36).substr(2, 9), name: emp, brands: [] };
+        newCompanies.push(company);
+      }
+
+      let brand = company.brands.find(b => b.name.toLowerCase() === mrc.toLowerCase());
+      if (!brand) {
+        brand = { id: 'b_' + Math.random().toString(36).substr(2, 9), name: mrc, categories: [], products: [], discounts: [] };
+        company.brands.push(brand);
+      }
+
+      if (!cat && !prd) {
+        brand.discounts.push(discount);
+      } else if (cat && !prd) {
+        let category = brand.categories.find(c => c.name.toLowerCase() === cat.toLowerCase());
+        if (!category) {
+          category = { id: 'cat_' + Math.random().toString(36).substr(2, 9), name: cat, products: [], discounts: [] };
+          brand.categories.push(category);
+        }
+        category.discounts.push(discount);
+      } else if (prd) {
+        if (cat) {
+          let category = brand.categories.find(c => c.name.toLowerCase() === cat.toLowerCase());
+          if (!category) {
+            category = { id: 'cat_' + Math.random().toString(36).substr(2, 9), name: cat, products: [], discounts: [] };
+            brand.categories.push(category);
+          }
+          let product = category.products.find(p => p.name.toLowerCase() === prd.toLowerCase());
+          if (!product) {
+            product = { id: 'p_' + Math.random().toString(36).substr(2, 9), name: prd, discounts: [] };
+            category.products.push(product);
+          }
+          product.discounts.push(discount);
+        } else {
+          let product = brand.products.find(p => p.name.toLowerCase() === prd.toLowerCase());
+          if (!product) {
+            product = { id: 'p_' + Math.random().toString(36).substr(2, 9), name: prd, discounts: [] };
+            brand.products.push(product);
+          }
+          product.discounts.push(discount);
+        }
+      }
+    });
+
+    setCompanies([...newCompanies]);
+    setImportStatus('success');
+    setTimeout(() => setImportStatus('idle'), 3000);
+  };
+
+  const handleExportCSV = () => {
+    const rows = buildRows();
+    const csvContent = [dataHeaders.join(';'), ...rows.map(r => r.join(';'))].join('\n');
     const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -130,6 +238,14 @@ const App: React.FC = () => {
     document.body.removeChild(link);
   };
 
+  const handleExportXLSX = () => {
+    const rows = buildRows();
+    const worksheet = XLSX.utils.aoa_to_sheet([dataHeaders, ...rows]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Descuentos');
+    XLSX.writeFile(workbook, `Descuentos_${new Date().toISOString().split('T')[0]}.xlsx`);
+  };
+
   const handleImportCSV = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -137,74 +253,34 @@ const App: React.FC = () => {
     const reader = new FileReader();
     reader.onload = (event) => {
       const text = event.target?.result as string;
-      const lines = text.split('\n');
+      const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
       if (lines.length < 2) return;
 
-      const newCompanies = [...companies];
-      lines.slice(1).forEach(line => {
-        if (!line.trim()) return;
-        const columns = line.split(';');
-        if (columns.length < 6) return;
-
-        const [emp, mrc, cat, prd, desc, monto, esConc, tramos, estados, fCre, fVen] = columns.map(c => c.trim());
-        const isCumulative = esConc?.toUpperCase() === 'SÍ' || esConc?.toUpperCase() === 'SI';
-        let steps: DiscountStep[] | undefined = undefined;
-
-        if (isCumulative && tramos && estados) {
-          const amounts = tramos.split('|');
-          const statusList = estados.split('|');
-          steps = amounts.map((a, idx) => ({
-            amount: parseFloat(a) || 0,
-            status: (statusList[idx] as DiscountStatus) || 'applied'
-          }));
-        }
-
-        const discount: Discount = {
-          id: 'imp_' + Math.random().toString(36).substr(2, 9),
-          type: 'percentage',
-          amount: parseFloat(monto) || 0,
-          isCumulative,
-          steps,
-          status: isCumulative 
-            ? (steps?.[0]?.status || 'applied') 
-            : (estados as DiscountStatus || 'applied'),
-          description: desc || 'Importado',
-          createdAt: fCre && !isNaN(Date.parse(fCre)) ? new Date(fCre).toISOString() : new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          endDate: fVen && !isNaN(Date.parse(fVen)) ? new Date(fVen).toISOString() : undefined
-        };
-
-        let company = newCompanies.find(c => c.name.toLowerCase() === emp.toLowerCase());
-        if (!company) { company = { id: 'c_' + Math.random().toString(36).substr(2, 9), name: emp, brands: [] }; newCompanies.push(company); }
-
-        let brand = company.brands.find(b => b.name.toLowerCase() === mrc.toLowerCase());
-        if (!brand) { brand = { id: 'b_' + Math.random().toString(36).substr(2, 9), name: mrc, categories: [], products: [], discounts: [] }; company.brands.push(brand); }
-
-        if (!cat && !prd) { brand.discounts.push(discount); }
-        else if (cat && !prd) {
-          let category = brand.categories.find(c => c.name.toLowerCase() === cat.toLowerCase());
-          if (!category) { category = { id: 'cat_' + Math.random().toString(36).substr(2, 9), name: cat, products: [], discounts: [] }; brand.categories.push(category); }
-          category.discounts.push(discount);
-        } else if (prd) {
-          if (cat) {
-            let category = brand.categories.find(c => c.name.toLowerCase() === cat.toLowerCase());
-            if (!category) { category = { id: 'cat_' + Math.random().toString(36).substr(2, 9), name: cat, products: [], discounts: [] }; brand.categories.push(category); }
-            let product = category.products.find(p => p.name.toLowerCase() === prd.toLowerCase());
-            if (!product) { product = { id: 'p_' + Math.random().toString(36).substr(2, 9), name: prd, discounts: [] }; category.products.push(product); }
-            product.discounts.push(discount);
-          } else {
-            let product = brand.products.find(p => p.name.toLowerCase() === prd.toLowerCase());
-            if (!product) { product = { id: 'p_' + Math.random().toString(36).substr(2, 9), name: prd, discounts: [] }; brand.products.push(product); }
-            product.discounts.push(discount);
-          }
-        }
-      });
-      setCompanies([...newCompanies]);
-      setImportStatus('success');
-      setTimeout(() => setImportStatus('idle'), 3000);
+      const rows = lines.map(line => line.split(';').map(value => value.trim()));
+      mergeImportedRows(rows);
     };
     reader.readAsText(file);
     if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleImportXLSX = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const data = event.target?.result;
+      if (!data) return;
+      const workbook = XLSX.read(data, { type: 'array' });
+      const sheetName = workbook.SheetNames[0];
+      const worksheet = workbook.Sheets[sheetName];
+      if (!worksheet) return;
+      const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false }) as string[][];
+      if (!rows || rows.length < 2) return;
+      mergeImportedRows(rows);
+    };
+    reader.readAsArrayBuffer(file);
+    if (excelInputRef.current) excelInputRef.current.value = '';
   };
 
   const handleClearAllData = () => {
@@ -380,6 +456,20 @@ const App: React.FC = () => {
                   <button onClick={() => fileInputRef.current?.click()} className="w-full flex flex-col items-start gap-4 p-6 bg-navy/50 rounded-[2.5rem] border border-teal/30 hover:border-neon transition-all group">
                     <div className="p-3 bg-olive/10 text-olive rounded-2xl group-hover:bg-olive group-hover:text-navy transition-all"><Upload className="w-5 h-5" /></div>
                     <div><p className="font-black text-sand text-sm">Importar CSV</p><p className="text-[10px] text-olive font-medium mt-1">Cargar base de datos</p></div>
+                  </button>
+                  {importStatus === 'success' && <div className="absolute -top-2 -right-2 animate-bounce"><CheckCircle2 className="w-8 h-8 text-neon" /></div>}
+                </div>
+
+                <button onClick={handleExportXLSX} className="flex flex-col items-start gap-4 p-6 bg-navy/50 rounded-[2.5rem] border border-teal/30 hover:border-neon transition-all group">
+                  <div className="p-3 bg-neon/10 text-neon rounded-2xl group-hover:bg-neon group-hover:text-navy transition-all"><FileText className="w-5 h-5" /></div>
+                  <div><p className="font-black text-sand text-sm">Exportar Excel</p><p className="text-[10px] text-olive font-medium mt-1">Archivo .xlsx</p></div>
+                </button>
+
+                <div className="relative">
+                  <input type="file" ref={excelInputRef} onChange={handleImportXLSX} accept=".xlsx,.xls" className="hidden" />
+                  <button onClick={() => excelInputRef.current?.click()} className="w-full flex flex-col items-start gap-4 p-6 bg-navy/50 rounded-[2.5rem] border border-teal/30 hover:border-neon transition-all group">
+                    <div className="p-3 bg-olive/10 text-olive rounded-2xl group-hover:bg-olive group-hover:text-navy transition-all"><Upload className="w-5 h-5" /></div>
+                    <div><p className="font-black text-sand text-sm">Importar Excel</p><p className="text-[10px] text-olive font-medium mt-1">Actualizar desde otra PC</p></div>
                   </button>
                   {importStatus === 'success' && <div className="absolute -top-2 -right-2 animate-bounce"><CheckCircle2 className="w-8 h-8 text-neon" /></div>}
                 </div>
